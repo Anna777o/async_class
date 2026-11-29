@@ -5,6 +5,11 @@ import asyncio
 import logging
 from urllib.parse import urljoin, urlparse
 import json
+from abc import ABC, abstractmethod
+from pathlib import Path
+import aiofiles
+import aiosqlite
+from datetime import datetime
 from bs4 import BeautifulSoup
 from typing import Any, Dict, Optional
 from utils import AsyncClientError, AsyncTimeoutError, AsyncClientResponseError, TransientError, NetworkError, PermanentError, CircuitOpenError
@@ -19,6 +24,8 @@ from collections import defaultdict
 from typing import Awaitable, Callable, TypeVar
 from dataclasses import dataclass, field
 from circuit_breaker import CircuitBreaker
+import io   
+import csv 
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +43,11 @@ class AsyncCrawler:
         circuit_breaker_enabled: bool = True,
         cb_failure_threshold: int = 5,
         cb_window_seconds: float = 60.0,
-        cb_recovery_timeout: float = 30.0,):
+        cb_recovery_timeout: float = 30.0,
+        storage: DataStorage | None = None,       
+        storage_batch: bool = False,
+        storage_retries: int = 3,   ):
+
         self.max_concurrent = max_concurrent
         self.timeout = timeout or aiohttp.ClientTimeout(
             total=30,       # Общий таймаут на весь запрос (от начала до чтения ответа)
@@ -72,6 +83,7 @@ class AsyncCrawler:
         self.robots = RobotsParser(
         user_agent=user_agent,
         )
+        self.timeout_escalation = 1.5
         self._last_request: dict[str, float] = {}
         self._backoff: dict[str, float] = defaultdict(float)
         self._robots_delay: dict[str, float] = {}
@@ -93,12 +105,28 @@ class AsyncCrawler:
                 recovery_timeout=cb_recovery_timeout,
             ) if circuit_breaker_enabled else None
         )
-        # счётчик «сколько раз домен был заблокирован» — для crawl-статистики
+        self.storage = storage
+        self.storage_batch = storage_batch
+        self._storage_buffer: list[dict] = []
+        self._storage_buffer_limit = 50
+        self._storage_lock = asyncio.Lock()
+        self._storage_retry = RetryStrategy(
+            max_retries=storage_retries,
+            initial_delay=0.2,
+            backoff_factor=2.0,
+            retry_on=[OSError, asyncio.TimeoutError],
+        )
+        self._storage_stats = {"saved": 0, "failed": 0, "retried": 0}
         self._request_stats["circuit_open_skipped"] = 0
         
     async def _fetch_with_retry(self, url: str) -> tuple[int, str]:
+        async def attempt_fn(attempt: int = 0) -> tuple[int, str]:
+            await self._wait_before_request(url)
+            timeout = self._timeout_for_attempt(attempt)
+            return await self.fetch_with_status(url, timeout=timeout)
+
         return await self.retry_strategy.execute_with_retry(
-            self.fetch_with_status, url,
+        attempt_fn, attempt_aware=True,
         )
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -130,7 +158,6 @@ class AsyncCrawler:
                 logger.warning("Circuit OPEN — пропускаем %s", url)
                 raise CircuitOpenError(f"{url}: circuit open for {domain}")
 
-        await self._wait_before_request(url)
 
         async with self.sems.limit(url):
             try:
@@ -176,15 +203,68 @@ class AsyncCrawler:
 """
     def get_retry_stats(self) -> dict:
         return self.retry_strategy.get_stats()
+
+    async def _save_page(self, page: dict) -> None:
+        if self.storage is None:
+            return
+
+        async def attempt() -> None:
+            await self.storage.save(page)
+
+        try:
+            await self._storage_retry.execute_with_retry(attempt)
+            self._storage_stats["saved"] += 1
+        except Exception as e:
+            self._storage_stats["failed"] += 1
+            logger.error(
+            "Ошибка сохранения %s: %s (продолжаем краулинг)",
+            page.get("url"), e,
+            )
+
+    async def _save_page_batched(self, page: dict) -> None:
+        if self.storage is None:
+            return
+        async with self._storage_lock:
+            self._storage_buffer.append(page)
+            if len(self._storage_buffer) >= self._storage_buffer_limit:
+                await self._flush_storage_locked()
+
+    async def _flush_storage_locked(self) -> None:
+        if not self._storage_buffer:
+            return
+        batch = self._storage_buffer[:]
+        self._storage_buffer.clear()
+
+        async def attempt() -> None:
+            for page in batch:
+                await self.storage.save(page)
+
+        try:
+            await self._storage_retry.execute_with_retry(attempt)
+            self._storage_stats["saved"] += len(batch)
+        except Exception as e:
+            self._storage_stats["failed"] += len(batch)
+            logger.error("Batch save failed: %s (потеряно %d)", e, len(batch))
     
+    def _timeout_for_attempt(self, attempt: int) -> aiohttp.ClientTimeout:
+        if attempt == 0:
+            return self.timeout
+        factor = self.timeout_escalation ** attempt
+        return aiohttp.ClientTimeout(
+        total=(self.timeout.total * factor) if self.timeout.total else None,
+        connect=(self.timeout.connect * factor) if self.timeout.connect else None,
+        sock_connect=(self.timeout.sock_connect * factor) if self.timeout.sock_connect else None,
+        sock_read=(self.timeout.sock_read * factor) if self.timeout.sock_read else None,
+        )
     
 
-    async def fetch_with_status(self, url: str) -> tuple[int, str]:
+    async def fetch_with_status(self, url: str, timeout: aiohttp.ClientTimeout | None = None,) -> tuple[int, str]:
         session = await self._get_session()
         self._request_stats["requests"] += 1
+        req_timeout = timeout or self.timeout
         logger.info("Начало загрузки: %s", url)
         try:
-            async with session.get(url) as response:
+            async with session.get(url, timeout=req_timeout) as response:
                 if response.status >= 400:
                     if response.status in RETRYABLE_STATUS:
                         logger.error(
@@ -298,11 +378,22 @@ class AsyncCrawler:
         return True
     
     async def close(self):
-        if self._session and not self._session.closed:
-            await self._session.close()
-        self._session = None
-        self._connector = None
+        try:
+            if self.storage is not None:
+                if self.storage_batch:
+                    async with self._storage_lock:
+                        await self._flush_storage_locked()
+                await self.storage.close()
+        except Exception as e:
+            logger.error("Ошибка закрытия storage: %s", e)
+        finally:
+            if self._session and not self._session.closed:
+                await self._session.close()
+            self._session = None
+            self._connector = None
 
+    def get_storage_stats(self) -> dict:
+        return dict(self._storage_stats)
     async def __aenter__(self) -> "AsyncCrawler":
         await self._get_session()
         return self
@@ -345,7 +436,7 @@ class AsyncCrawler:
             "links": [], "metadata": {}, "error": None,
         }
         try:
-            _, html = await self._fetch_guarded(url)
+            status, html = await self._fetch_guarded(url)
             parsed = await self.parser.parse_html(html, url)
 
             result.update({
@@ -355,6 +446,21 @@ class AsyncCrawler:
                 "metadata": parsed["metadata"],
                 "error": parsed.get("error"),
             })
+            page = {
+                "url": url,
+                "title": parsed["title"],
+                "text": parsed["text"],
+                "links": parsed["links"],
+                "metadata": parsed["metadata"],
+                "crawled_at": datetime.now(),
+                "status_code": status,
+                "content_type": "text/html",
+         }
+            if self.storage_batch:
+                await self._save_page_batched(page)
+            else:
+                await self._save_page(page)
+
 
             if depth < self.max_depth:
                 for link in parsed["links"]:
@@ -1207,6 +1313,9 @@ class RetryStrategy:
         jitter: float = 0.3,
         retry_on: list[type[BaseException]] | None = None,
         timeout_escalation: float = 1.5,
+        use_default_policies: bool = False,
+        policies: dict[type, RetryPolicy] | None = None,
+        
     ):
         self.max_retries = max_retries
         self.backoff_factor = backoff_factor
@@ -1216,8 +1325,9 @@ class RetryStrategy:
         self.retry_on = tuple(
             retry_on or (TransientError, NetworkError, AsyncTimeoutError)
         )
+        self.use_default_policies = use_default_policies
         self.timeout_escalation = timeout_escalation
-
+        self.policies = policies if policies is not None else DEFAULT_POLICIES
         self.stats = RetryStats()
     def get_stats(self) -> dict:
         s = self.stats
@@ -1242,7 +1352,7 @@ class RetryStrategy:
             sock_read=base.sock_read * factor if base.sock_read else None,
         )
     def _delay_for_attempt(self, attempt: int, exc: BaseException | None = None) -> float:
-        policy = DEFAULT_POLICIES.get(type(exc)) if exc else None
+        policy = self.policies.get(type(exc)) if self.use_default_policies else None
         if policy is None:
             return self.initial_delay * (self.backoff_factor ** attempt)
         base = min(
@@ -1255,65 +1365,373 @@ class RetryStrategy:
         self,
         coro: Callable[..., Awaitable[T]],
         *args,
+        attempt_aware: bool = False,
         **kwargs,
     ) -> T:
+        attempts_by_type: dict[type, int] = defaultdict(int)
         last_exc: BaseException | None = None
+        total_attempt = 0
 
-        for attempt in range(self.max_retries + 1):
+        while True:
             self.stats.attempts_total += 1
             try:
-                result = await coro(*args, **kwargs)
+                if attempt_aware:
+                    result = await coro(*args, attempt=total_attempt, **kwargs)
+                else:
+                    result = await coro(*args, **kwargs)
                 self.stats.successes += 1
                 return result
+
             except PermanentError as e:
                 self.stats.failures += 1
                 self.stats.errors_by_type["PermanentError"] = (
                     self.stats.errors_by_type.get("PermanentError", 0) + 1
                 )
                 self.stats.permanent_failures.append(str(e))
-                logger.error(
-                    "PermanentError (без повтора), попытка %d: %s",
-                    attempt + 1, e,
-                )
+                logger.error("PermanentError (без повтора), попытка %d: %s",
+                             total_attempt + 1, e)
                 raise
 
             except BaseException as e:
                 last_exc = e
-                err_name = type(e).__name__
+                err_type = type(e)
+                err_name = err_type.__name__
+                attempts_by_type[err_type] += 1
                 self.stats.errors_by_type[err_name] = (
                     self.stats.errors_by_type.get(err_name, 0) + 1
                 )
 
                 if not self._is_retryable(e):
                     self.stats.failures += 1
-                    logger.error(
-                        "Неповторяемая ошибка %s, попытка %d: %s",
-                        err_name, attempt + 1, e,
-                    )
+                    logger.error("Неповторяемая ошибка %s, попытка %d: %s",
+                                 err_name, total_attempt + 1, e)
                     raise
 
-                if attempt >= self.max_retries:
+                policy = self.policies.get(err_type) if self.use_default_policies else None
+                max_for_type = policy.max_retries if policy else self.max_retries
+
+                if attempts_by_type[err_type] > max_for_type:
                     self.stats.failures += 1
                     logger.error(
-                        "Исчерпаны повторы (%d/%d) для %s: %s",
-                        attempt + 1, self.max_retries + 1, err_name, e,
+                        "Исчерпаны повторы для %s (%d/%d): %s",
+                        err_name, attempts_by_type[err_type],
+                        max_for_type + 1, e,
                     )
                     raise
 
-                delay = self._delay_for_attempt(attempt)
+                per_type_attempt = attempts_by_type[err_type] - 1
+                delay = self._delay_for_attempt(per_type_attempt, e)
+
                 self.stats.retries += 1
                 self.stats.total_wait += delay
                 logger.warning(
-                    "Повтор %d/%d через %.2fs после %s: %s",
-                    attempt + 1, self.max_retries, delay, err_name, e,
+                    "Повтор %s %d/%d через %.2fs (attempt=%d): %s",
+                    err_name, attempts_by_type[err_type],
+                    max_for_type, delay, total_attempt, e,
                 )
                 await asyncio.sleep(delay)
-            logger.info(
-            "Успех после %d попыток: %s",
-            attempt + 1, getattr(coro, "__name__", "coro"),
-            )
-        # сюда не должны попасть
-        if last_exc is not None:
-            raise last_exc
-        raise RuntimeError("execute_with_retry: неожиданный выход из цикла")
+                total_attempt += 1
 
+
+
+
+class DataStorage(ABC):
+    """Абстрактный интерфейс хранилища."""
+
+    @abstractmethod
+    async def save(self, data: dict) -> None:
+        """Сохранить одну запись."""
+
+    @abstractmethod
+    async def close(self) -> None:
+        """Закрыть соединение / сбросить буферы."""
+
+    async def __aenter__(self) -> "DataStorage":
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self.close()
+
+class JSONStorage(DataStorage):
+
+    def __init__(self, path: str, pretty: bool = False, flush_every: int = 50):
+        self.path = Path(path)
+        self.pretty = pretty
+        self.flush_every = flush_every
+
+        self._file = None
+        self._buffer: list[str] = []
+        self._lock = asyncio.Lock()
+        self._saved = 0
+
+    async def _ensure_open(self) -> None:
+        if self._file is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            mode = "a" if self.path.exists() else "w"
+            self._file = await aiofiles.open(self.path, mode, encoding="utf-8")
+
+    async def save(self, data: dict) -> None:
+        line = json.dumps(data, ensure_ascii=False,
+                          indent=2 if self.pretty else None,
+                          default=str)
+        if self.pretty:
+            # pretty-режим — пишем сразу, без буфера (объём мал)
+            async with self._lock:
+                await self._ensure_open()
+                await self._file.write(line + "\n")
+                await self._file.flush()
+                self._saved += 1
+            return
+
+        async with self._lock:
+            self._buffer.append(line)
+            self._saved += 1
+            if len(self._buffer) >= self.flush_every:
+                await self._flush_locked()
+
+    async def _flush_locked(self) -> None:
+        if not self._buffer:
+            return
+        await self._ensure_open()
+        await self._file.write("\n".join(self._buffer) + "\n")
+        await self._file.flush()
+        self._buffer.clear()
+
+    async def close(self) -> None:
+        async with self._lock:
+            await self._flush_locked()
+            if self._file is not None:
+                await self._file.close()
+                self._file = None
+        logger.info("JSONStorage: сохранено %d записей в %s", self._saved, self.path)
+
+    @property
+    def count(self) -> int:
+        return self._saved
+
+
+CSV_FIELDS = [
+    "url", "title", "text", "status_code",
+    "content_type", "crawled_at",
+    "links_count", "images_count",
+]
+
+
+class CSVStorage(DataStorage):
+    def __init__(
+        self,
+        path: str,
+        encoding: str = "utf-8",
+        flush_every: int = 100,
+        delimiter: str = ",",
+    ):
+        self.path = Path(path)
+        self.encoding = encoding
+        self.flush_every = flush_every
+        self.delimiter = delimiter
+
+        self._file = None
+        self._buffer: list[list] = []
+        self._lock = asyncio.Lock()
+        self._saved = 0
+        self._header_written = False
+
+    def _row_from(self, data: dict) -> list:
+        row = []
+        for field in CSV_FIELDS:
+            value = data.get(field, "")
+            if field == "links" and isinstance(value, list):
+                value = len(value)
+            elif field == "images" and isinstance(value, list):
+                value = len(value)
+            elif isinstance(value, (list, dict)):
+                value = str(value)
+            row.append(value)
+        return row
+
+    async def _ensure_open(self) -> None:
+        if self._file is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            exists = self.path.exists() and self.path.stat().st_size > 0
+            self._header_written = exists
+            self._file = await aiofiles.open(
+                self.path, "a", encoding=self.encoding, newline="",
+            )
+
+    async def _flush_locked(self) -> None:
+        if not self._buffer:
+            return
+        await self._ensure_open()
+
+        buf = io.StringIO()
+        writer = csv.writer(
+            buf,
+            delimiter=self.delimiter,
+            quoting=csv.QUOTE_MINIMAL,       # экранирует , " \n
+            lineterminator="\n",
+        )
+        if not self._header_written:
+            writer.writerow(CSV_FIELDS)
+            self._header_written = True
+        writer.writerows(self._buffer)
+        await self._file.write(buf.getvalue())
+        await self._file.flush()
+        self._buffer.clear()
+
+    async def save(self, data: dict) -> None:
+        async with self._lock:
+            self._buffer.append(self._row_from(data))
+            self._saved += 1
+            if len(self._buffer) >= self.flush_every:
+                await self._flush_locked()
+
+    async def close(self) -> None:
+        async with self._lock:
+            await self._flush_locked()
+            if self._file is not None:
+                await self._file.close()
+                self._file = None
+        logger.info("CSVStorage: сохранено %d записей в %s", self._saved, self.path)
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS pages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    url         TEXT NOT NULL UNIQUE,
+    title       TEXT,
+    text        TEXT,
+    links       TEXT,          -- JSON-массив
+    metadata    TEXT,          -- JSON-объект
+    crawled_at  TEXT,          -- ISO-8601
+    status_code INTEGER,
+    content_type TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pages_url         ON pages(url);
+CREATE INDEX IF NOT EXISTS idx_pages_crawled_at  ON pages(crawled_at);
+CREATE INDEX IF NOT EXISTS idx_pages_status      ON pages(status_code);
+"""
+
+
+class SQLiteStorage(DataStorage):
+    def __init__(self, path: str, batch_size: int = 100):
+        self.path = Path(path)
+        self.batch_size = batch_size
+
+        self._db: aiosqlite.Connection | None = None
+        self._buffer: list[tuple] = []
+        self._lock = asyncio.Lock()
+        self._saved = 0
+        self._rejected = 0
+
+    async def init_db(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = await aiosqlite.connect(self.path)
+        self._db.row_factory = aiosqlite.Row
+        await self._db.executescript(SCHEMA)
+        await self._db.commit()
+        logger.info("SQLiteStorage: инициализирована %s", self.path)
+
+    async def _row_from(self, data: dict) -> tuple:
+        links = data.get("links") or []
+        if isinstance(links, list):
+            links_json = json.dumps(links, ensure_ascii=False)
+        else:
+            links_json = str(links)
+
+        meta = data.get("metadata") or {}
+        meta_json = json.dumps(meta, ensure_ascii=False, default=str) if isinstance(meta, dict) else str(meta)
+
+        crawled_at = data.get("crawled_at")
+        if isinstance(crawled_at, datetime):
+            crawled_at = crawled_at.isoformat()
+        elif crawled_at is None:
+            crawled_at = datetime.now()
+
+        return (
+            data.get("url"),
+            data.get("title", ""),
+            data.get("text", ""),
+            links_json,
+            meta_json,
+            crawled_at,
+            data.get("status_code"),
+            data.get("content_type", ""),
+        )
+
+    async def _flush_locked(self) -> None:
+        if not self._buffer or self._db is None:
+            return
+        try:
+            await self._db.executemany(
+                """
+                INSERT OR REPLACE INTO pages
+                (url, title, text, links, metadata,
+                 crawled_at, status_code, content_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                self._buffer,
+            )
+            await self._db.commit()
+            self._saved += len(self._buffer)
+        except Exception as e:
+            logger.error("SQLiteStorage batch failed: %s", e)
+            self._rejected += len(self._buffer)
+            raise
+        finally:
+            self._buffer.clear()
+
+    async def save(self, data: dict) -> None:
+        async with self._lock:
+            if self._db is None:
+                await self.init_db()
+            self._buffer.append(await self._row_from(data))
+            if len(self._buffer) >= self.batch_size:
+                await self._flush_locked()
+
+    async def close(self) -> None:
+        async with self._lock:
+            if self._db is not None:
+                await self._flush_locked()
+                await self._db.close()
+                self._db = None
+        logger.info(
+            "SQLiteStorage: сохранено %d, отклонено %d",
+            self._saved, self._rejected,
+        )
+
+    async def read_all(self, limit: int = 100) -> list[dict]:
+        if self._db is None:
+            await self.init_db()
+        async with self._db.execute(
+            "SELECT * FROM pages ORDER BY id DESC LIMIT ?", (limit,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["links"] = json.loads(d["links"]) if d["links"] else []
+            d["metadata"] = json.loads(d["metadata"]) if d["metadata"] else {}
+            out.append(d)
+        return out
+
+    @property
+    def count(self) -> int:
+        return self._saved
+
+def normalize_page(
+    url: str,
+    parsed: dict,
+    status_code: int = 200,
+    content_type: str = "text/html",
+) -> dict:
+    """Приводит результат HTMLParser.parse_html к единому формату хранения."""
+    return {
+        "url": url,
+        "title": parsed.get("title", ""),
+        "text": parsed.get("text", ""),
+        "links": parsed.get("links", []),
+        "metadata": parsed.get("metadata", {}),
+        "crawled_at": datetime.now(),
+        "status_code": status_code,
+        "content_type": content_type,
+    }

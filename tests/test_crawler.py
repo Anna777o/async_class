@@ -4,8 +4,9 @@ import time
 import aiohttp
 import pytest
 from aiohttp import web
+import json
 from models import HTMLParser
-from models import AsyncCrawler, URLFilter, CrawlerQueue, RateLimiter, RobotsParser, RetryStrategy
+from models import AsyncCrawler, URLFilter, CrawlerQueue, RateLimiter, RobotsParser, RetryStrategy, JSONStorage, CSVStorage, SQLiteStorage
 from utils import (
     AsyncClientError,
     AsyncTimeoutError,
@@ -17,7 +18,7 @@ from utils import (
 )
 from circuit_breaker import CircuitBreaker
 from urllib.parse import urlparse
-
+import io   
 
 
 @pytest.fixture
@@ -800,3 +801,126 @@ async def test_retry_after_429(aiohttp_server):
         result = await rs.execute_with_retry(fetch)
         assert result == "ok"
         assert calls["n"] == 2
+
+
+async def test_per_type_backoff():
+    rs = RetryStrategy(max_retries=5, use_default_policies=True)  
+    d_transient = rs._delay_for_attempt(0, TransientError("x"))
+    d_network   = rs._delay_for_attempt(0, NetworkError("x"))
+    assert d_transient >= 2.0      
+    assert d_network   >= 0.5       #
+    assert d_network   <  d_transient
+
+SAMPLE = {
+    "url": "https://example.com/a",
+    "title": "A",
+    "text": "hello",
+    "links": ["https://example.com/b"],
+    "metadata": {"description": "test"},
+    "crawled_at": "2026-01-01T00:00:00",
+    "status_code": 200,
+    "content_type": "text/html",
+}
+
+
+# ── JSON ──
+
+async def test_json_storage_roundtrip(tmp_path):
+    path = tmp_path / "r.jsonl"
+    s = JSONStorage(str(path), flush_every=2)
+    await s.save(SAMPLE)
+    await s.save({**SAMPLE, "url": "https://example.com/b"})
+    await s.close()
+
+    lines = path.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 2
+    first = json.loads(lines[0])
+    assert first["url"] == SAMPLE["url"]
+    assert first["links"] == SAMPLE["links"]
+
+
+async def test_json_storage_pretty(tmp_path):
+    path = tmp_path / "r.jsonl"
+    s = JSONStorage(str(path), pretty=True)
+    await s.save(SAMPLE)
+    await s.close()
+    content = path.read_text(encoding="utf-8")
+    assert "\n  " in content          # отформатировано с отступами
+
+
+# ── CSV ──
+
+async def test_csv_storage_roundtrip(tmp_path):
+    path = tmp_path / "r.csv"
+    s = CSVStorage(str(path), flush_every=1)
+    await s.save(SAMPLE)
+    await s.close()
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("url,title,text")
+    assert "https://example.com/a" in lines[1]
+
+
+async def test_csv_escapes_special_chars(tmp_path):
+    path = tmp_path / "r.csv"
+    s = CSVStorage(str(path), flush_every=1)
+    await s.save({**SAMPLE, "text": 'a,b "c"\nd'})
+    await s.close()
+    content = path.read_text(encoding="utf-8")
+    assert '"a,b ""c""' in content     # экранировано правильно
+
+
+# ── SQLite ──
+
+async def test_sqlite_storage_roundtrip(tmp_path):
+    path = tmp_path / "r.db"
+    s = SQLiteStorage(str(path), batch_size=1)
+    await s.save(SAMPLE)
+    await s.save({**SAMPLE, "url": "https://example.com/b", "title": "B"})
+    await s.close()
+
+    reader = SQLiteStorage(str(path))
+    await reader.init_db()
+    rows = await reader.read_all()
+    await reader.close()
+    assert len(rows) == 2
+    urls = {r["url"] for r in rows}
+    assert urls == {"https://example.com/a", "https://example.com/b"}
+
+
+async def test_sqlite_upsert_on_duplicate(tmp_path):
+    path = tmp_path / "r.db"
+    s = SQLiteStorage(str(path), batch_size=1)
+    await s.save(SAMPLE)
+    await s.save({**SAMPLE, "title": "A-updated"})   # тот же URL
+    await s.close()
+
+    reader = SQLiteStorage(str(path))
+    await reader.init_db()
+    rows = await reader.read_all()
+    await reader.close()
+    assert len(rows) == 1
+    assert rows[0]["title"] == "A-updated"           # INSERT OR REPLACE
+
+
+# ── Ошибки ──
+
+async def test_json_storage_retries_on_oserror(tmp_path, monkeypatch):
+    """Симулируем OSError — AsyncCrawler должен ретраить и не падать."""
+    from src.models import AsyncCrawler
+
+    class FlakyStorage(JSONStorage):
+        _calls = 0
+        async def save(self, data):
+            FlakyStorage._calls += 1
+            if FlakyStorage._calls < 3:
+                raise OSError("disk busy")
+            await super().save(data)
+
+    storage = FlakyStorage(str(tmp_path / "r.jsonl"), flush_every=1)
+    async with AsyncCrawler(storage=storage, respect_robots=False) as c:
+        await c._save_page(SAMPLE)
+
+    assert storage._calls >= 3
+    assert c.get_storage_stats()["saved"] == 1
+    assert c.get_storage_stats()["failed"] == 0
