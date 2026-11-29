@@ -1,0 +1,12 @@
+urls:
+  - https://example.com
+max_pages: 50
+max_depth: 2
+max_concurrent: 8
+rate_limit: 2.0
+min_delay: 0.3
+respect_robots: true
+storage:
+  type: sqlite
+  path: out/results.db
+log_level: INFO

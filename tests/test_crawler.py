@@ -6,7 +6,7 @@ import pytest
 from aiohttp import web
 import json
 from models import HTMLParser
-from models import AsyncCrawler, URLFilter, CrawlerQueue, RateLimiter, RobotsParser, RetryStrategy, JSONStorage, CSVStorage, SQLiteStorage
+from models import AsyncCrawler, URLFilter, CrawlerQueue, RateLimiter, RobotsParser, RetryStrategy, JSONStorage, CSVStorage, SQLiteStorage, AdvancedCrawler
 from utils import (
     AsyncClientError,
     AsyncTimeoutError,
@@ -291,7 +291,7 @@ async def test_queue_returns_depth():
 
 
 async def test_queue_get_next_wrapper_returns_str():
-    """Публичный get_next (по ТЗ) возвращает str, не tuple."""
+   
     q = CrawlerQueue()
     await q.add_url("http://a/1", depth=5)
     url = await q.get_next()
@@ -900,13 +900,11 @@ async def test_sqlite_upsert_on_duplicate(tmp_path):
     rows = await reader.read_all()
     await reader.close()
     assert len(rows) == 1
-    assert rows[0]["title"] == "A-updated"           # INSERT OR REPLACE
+    assert rows[0]["title"] == "A-updated"           
 
-
-# ── Ошибки ──
 
 async def test_json_storage_retries_on_oserror(tmp_path, monkeypatch):
-    """Симулируем OSError — AsyncCrawler должен ретраить и не падать."""
+    
     from src.models import AsyncCrawler
 
     class FlakyStorage(JSONStorage):
@@ -924,3 +922,6 @@ async def test_json_storage_retries_on_oserror(tmp_path, monkeypatch):
     assert storage._calls >= 3
     assert c.get_storage_stats()["saved"] == 1
     assert c.get_storage_stats()["failed"] == 0
+
+
+

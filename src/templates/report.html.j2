@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Crawler Report</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem; }
+    table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+    th, td { border: 1px solid #ccc; padding: .4rem .8rem; text-align: left; }
+    th { background: #f4f4f4; }
+    .metric { display: inline-block; margin-right: 2rem; }
+    .metric strong { display: block; font-size: 1.4rem; }
+    .bar { height: 12px; background: #4caf50; }
+  </style>
+</head>
+<body>
+  <h1>Crawler Report</h1>
+  <p>Сгенерирован: {{ generated_at }}</p>
+
+  <div>
+    <div class="metric"><strong>{{ stats.total_pages }}</strong>страниц</div>
+    <div class="metric"><strong>{{ stats.successful }}</strong>успешно</div>
+    <div class="metric"><strong>{{ stats.failed }}</strong>ошибок</div>
+    <div class="metric"><strong>{{ stats.elapsed_sec }}s</strong>время</div>
+    <div class="metric"><strong>{{ stats.pages_per_sec }}</strong>стр/сек</div>
+  </div>
+
+  <h2>Статус-коды</h2>
+  <table>
+    <tr><th>Код</th><th>Количество</th><th></th></tr>
+    {% for code, count in stats.status_codes.items() %}
+    <tr>
+      <td>{{ code }}</td>
+      <td>{{ count }}</td>
+      <td><div class="bar" style="width: {{ (count / stats.total_pages * 100) | round(1) }}%"></div></td>
+    </tr>
+    {% endfor %}
+  </table>
+
+  <h2>Топ доменов</h2>
+  <table>
+    <tr><th>Домен</th><th>Страниц</th></tr>
+    {% for domain, count in stats.top_domains %}
+    <tr><td>{{ domain }}</td><td>{{ count }}</td></tr>
+    {% endfor %}
+  </table>
+</body>
+</html>

@@ -1135,15 +1135,13 @@ class RobotsParser:
                        # print(f"DEBUG [else]: delay_value={delay_value!r} type={type(delay_value).__name__}")
 
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                # Сеть отвалилась / таймаут — не блокируем обход
-               # print(f"DEBUG [except]: {type(e).__name__}: {e}")
                 logger.warning(
                     "Ошибка загрузки robots.txt %s: %s — разрешаем всё",
                     robots_url, e,
                 )
                 parser.parse([])
                 delay_value = 0.0
-            #print(f"DEBUG [cache]: domain={domain} delay_value={delay_value!r}")
+            
             async with self._cache_lock:
                 self._cache[domain] = parser
                 self._crawl_delays[domain] = delay_value
@@ -1735,3 +1733,315 @@ def normalize_page(
         "status_code": status_code,
         "content_type": content_type,
     }
+
+from lxml import etree
+import gzip
+from collections import Counter, defaultdict
+
+_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+
+
+class SitemapParser:
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        max_depth: int = 3,
+        max_sitemaps: int = 200,
+        user_agent: str = "AdvancedCrawler/1.0",
+    ):
+        self.session = session
+        self.max_depth = max_depth
+        self.max_sitemaps = max_sitemaps
+        self.user_agent = user_agent
+
+    async def fetch_sitemap(self, sitemap_url: str) -> list[str]:
+        """Загружает sitemap (обычный или индексный) и возвращает все URL."""
+        seen: set[str] = set()
+        urls: list[str] = []
+        await self._collect(sitemap_url, depth=0, seen_sitemaps=seen, out=urls)
+        return urls
+
+    async def _collect(
+        self, url: str, depth: int, seen_sitemaps: set[str], out: list[str],
+    ) -> None:
+        if depth > self.max_depth:
+            logger.warning("Sitemap depth exceeded: %s", url)
+            return
+        if len(seen_sitemaps) >= self.max_sitemaps:
+            logger.warning("Sitemap limit reached (%d)", self.max_sitemaps)
+            return
+        if url in seen_sitemaps:
+            return
+        seen_sitemaps.add(url)
+
+        content = await self._download(url)
+        if content is None:
+            return
+
+        root = self._parse_xml(content)
+        if root is None:
+            return
+
+        # sitemapindex -> рекурсия
+        sitemap_locs = root.xpath("//sm:sitemap/sm:loc/text()", namespaces=_NS)
+        if sitemap_locs:
+            for loc in sitemap_locs:
+                await self._collect(loc.strip(), depth + 1, seen_sitemaps, out)
+            return
+
+        # urlset -> плоский список
+        url_locs = root.xpath("//sm:url/sm:loc/text()", namespaces=_NS)
+        for loc in url_locs:
+            u = loc.strip()
+            if u:
+                out.append(u)
+        logger.info("Sitemap %s: %d URLs", url, len(url_locs))
+
+    async def _download(self, url: str) -> bytes | None:
+        try:
+            async with self.session.get(
+                url, headers={"User-Agent": self.user_agent},
+            ) as resp:
+                if resp.status >= 400:
+                    logger.warning("Sitemap %s: HTTP %s", url, resp.status)
+                    return None
+                raw = await resp.read()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            logger.warning("Sitemap download failed %s: %s", url, e)
+            return None
+
+        # gzip-детект по магии 1f 8b, не по расширению
+        if raw[:2] == b"\x1f\x8b":
+            try:
+                return gzip.decompress(raw)
+            except OSError as e:
+                logger.warning("Sitemap gzip failed %s: %s", url, e)
+                return None
+        return raw
+
+    def _parse_xml(self, content: bytes) -> etree._Element | None:
+        try:
+            parser = etree.XMLParser(recover=True, resolve_entities=False)
+            return etree.fromstring(content, parser=parser)
+        except etree.XMLSyntaxError as e:
+            logger.warning("Sitemap XML parse error: %s", e)
+            return None
+
+
+@dataclass
+class CrawlerStats:
+    start_time: float = field(default_factory=time.monotonic)
+    end_time: float | None = None
+
+    total_pages: int = 0
+    successful: int = 0
+    failed: int = 0
+
+    status_codes: Counter = field(default_factory=Counter)
+    domains: Counter = field(default_factory=Counter)
+
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+
+    async def record_page(self, url: str, status_code: int, success: bool) -> None:
+        async with self._lock:
+            self.total_pages += 1
+            if success:
+                self.successful += 1
+            else:
+                self.failed += 1
+            self.status_codes[status_code] += 1
+            self.domains[_domain(url)] += 1
+
+    def finish(self) -> None:
+        self.end_time = time.monotonic()
+
+    @property
+    def elapsed(self) -> float:
+        end = self.end_time or time.monotonic()
+        return max(end - self.start_time, 1e-9)
+
+    @property
+    def pages_per_sec(self) -> float:
+        return self.total_pages / self.elapsed
+
+    def get_stats(self) -> dict:
+        return {
+            "total_pages": self.total_pages,
+            "successful": self.successful,
+            "failed": self.failed,
+            "elapsed_sec": round(self.elapsed, 2),
+            "pages_per_sec": round(self.pages_per_sec, 2),
+            "status_codes": dict(self.status_codes.most_common()),
+            "top_domains": self.domains.most_common(10),
+        }
+
+
+def _domain(url: str) -> str:
+    try:
+        from urllib.parse import urlparse
+        return urlparse(url).netloc or url
+    except Exception:
+        return url
+
+def export_to_json(stats: dict, filename: str) -> None:
+    path = Path(filename)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(stats, ensure_ascii=False, indent=2, default=str),
+        encoding="utf-8",
+    )
+
+
+from importlib.resources import files
+
+from jinja2 import Environment, FileSystemLoader
+
+def export_to_html_report(stats: dict, filename: str) -> None:
+    template_dir = Path(__file__).resolve().parent / "templates"
+    env = Environment(loader=FileSystemLoader(str(template_dir)), autoescape=True)
+    template = env.get_template("report.html.j2")
+
+    class _Dict:
+        def __init__(self, d): self.__dict__.update(d)
+
+    html = template.render(
+        stats=_Dict(stats),
+        generated_at=datetime.utcnow().isoformat(timespec="seconds"),
+    )
+    path = Path(filename)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(html, encoding="utf-8")
+
+from tqdm.asyncio import tqdm_asyncio
+class ProgressReporter:
+    def __init__(self, total: int | None = None, desc: str = "Crawling"):
+        self.bar = tqdm_asyncio(total=total, desc=desc, unit="page")
+
+    def update(self, n: int = 1) -> None:
+        self.bar.update(n)
+
+    def set_postfix(self, **kw) -> None:
+        self.bar.set_postfix(**kw)
+
+    def close(self) -> None:
+        self.bar.close()
+
+
+from config import CrawlerSettings, load_config
+import sys
+
+class AdvancedCrawler:
+    def __init__(self, settings: CrawlerSettings):
+        self.settings = settings
+        self.stats = CrawlerStats()
+
+        storage = self._make_storage(settings)
+        self.crawler = AsyncCrawler(
+            max_concurrent=settings.max_concurrent,
+            max_depth=settings.max_depth,
+            per_domain_limit=settings.per_domain_limit,
+            requests_per_second=settings.rate_limit,
+            respect_robots=settings.respect_robots,
+            min_delay=settings.min_delay,
+            jitter=settings.jitter,
+            user_agent=settings.user_agent,
+            max_retries=settings.retry_max_retries,
+            storage=storage,
+        )
+        self._storage = storage
+        self._sitemap: SitemapParser | None = None
+
+    @classmethod
+    def from_config(cls, path: str) -> "AdvancedCrawler":
+        return cls(load_config(path))
+
+    @classmethod
+    def from_settings(cls, settings: CrawlerSettings) -> "AdvancedCrawler":
+        return cls(settings)
+
+    def _make_storage(self, s: CrawlerSettings):
+        sc = s.storage
+        if sc.type == "json":
+            return JSONStorage(sc.path)
+        if sc.type == "csv":
+            return CSVStorage(sc.path)
+        if sc.type == "sqlite":
+            return SQLiteStorage(sc.path)
+        raise ValueError(f"Unknown storage type: {sc.type}")
+
+    async def crawl(self) -> None:
+        await self.crawler.__aenter__()
+        try:
+            self._sitemap = SitemapParser(self.crawler._session)
+            start_urls = list(self.settings.urls)
+            for u in list(start_urls):
+                if u.endswith((".xml", ".xml.gz")) or "sitemap" in u.lower():
+                    discovered = await self._sitemap.fetch_sitemap(u)
+                    start_urls.extend(discovered)
+                    logger.info("Sitemap %s: +%d URLs", u, len(discovered))
+
+            results = await self.crawler.crawl(
+                start_urls=start_urls,
+                max_pages=self.settings.max_pages,
+                include_patterns=self.settings.include_patterns or None,
+                exclude_patterns=self.settings.exclude_patterns or None,
+            )
+
+            for url, r in results.items():
+                await self.stats.record_page(
+                    url, r.get("status_code", 200), r.get("error") is None,
+                )
+            self.stats.finish()
+            logger.info("Crawl done: %s", self.stats.get_stats())
+        finally:
+            await self.crawler.close()
+
+    def get_stats(self) -> dict:
+        return self.stats.get_stats()
+
+    def export_to_json(self, filename: str) -> None:
+        export_to_json(self.get_stats(), filename)
+
+    def export_to_html_report(self, filename: str) -> None:
+        export_to_html_report(self.get_stats(), filename)
+
+    async def close(self) -> None:
+        await self.crawler.close()
+        if self._storage:
+            await self._storage.close()
+
+
+def setup_logging(level: str = "INFO", log_file: str | None = None) -> None:
+    root = logging.getLogger()
+    root.setLevel(level)
+    root.handlers.clear()
+
+    # Консоль: человекочитаемый
+    console = logging.StreamHandler(sys.stderr)
+    console.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s: %(message)s"
+    ))
+    root.addHandler(console)
+
+    if not log_file:
+        return
+
+    Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+    fh = logging.handlers.RotatingFileHandler(
+        log_file, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8",
+    )
+
+    class JsonFormatter(logging.Formatter):
+        def format(self, record: logging.LogRecord) -> str:
+            import json
+            return json.dumps({
+                "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
+                "level": record.levelname,
+                "logger": record.name,
+                "msg": record.getMessage(),
+                "module": record.module,
+                "line": record.lineno,
+            }, ensure_ascii=False)
+
+    fh.setFormatter(JsonFormatter())
+    root.addHandler(fh)

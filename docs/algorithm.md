@@ -1,163 +1,334 @@
-# Async Crawler — алгоритм и детали реализации
+# ALGORITHM.md
 
-## 1. Структура проекта
+Устройство проекта: как компоненты связаны, что делает каждый, в каком порядке
+всё происходит. Для запуска и API — `README.md`.
 
-```
-.
-├── models.py            # AsyncCrawler
-├── utils.py             # кастомные исключения
-├── main.py              # параллельно vs последовательно
-├── tests/
-│   └── tests.py
-├── requirements.txt
-├── docs/
-└── └── ALGORITHM.md
-```
-
-## 2. Жизненный цикл сессии
-
-Сессия и коннектор создаются **лениво, один раз** и переиспользуются:
-
-```
-fetch_* → _get_session()
-              │
-              ├─ если _session отсутствует или закрыта:
-              │     создаём TCPConnector(limit, limit_per_host, ttl_dns_cache)
-              │     создаём ClientSession(connector, timeout)
-              │
-              └─ возвращаем существующую сессию
-```
+## 1. Структура
+src/
+├── models.py # AsyncCrawler, CrawlerQueue, SemaphoreManager, CrawlerStats, SitemapParser
+│ # URLFilter, RateLimiter, RetryStrategy, HTMLParser,
+│ # RobotsParser, JSONStorage, CSVStorage, SQLiteStorage
+├── circuit_breaker.py # CircuitBreaker, CircuitOpenError
+├── config.py # CrawlerSettings (pydantic-settings)
+├── cli.py # argparse CLI, main(argv)
+├── # фасад: AsyncCrawler + config + stats + storage
+├── utils.py # классификация исключений
+└── templates/
+└── report.html.j2 # Jinja2-шаблон отчёта
 
 
+## 2. Поток управления (сверху вниз)
 
-- **Connection pooling** работает только при переиспользовании `ClientSession`.
-  Создание сессии на каждый запрос убивает весь смысл `TCPConnector(limit=...)`
-  и приводит к утечке сокетов.
-- **Ленивая инициализация** позволяет передать `AsyncCrawler` туда, где ещё нет
-  запущенного event loop (сессия `aiohttp` создаётся строго внутри корутины).
-- `async with AsyncCrawler(...) as c` гарантирует `close()` даже при исключении.
+cli.main(argv)
+└─ load_config(--config) # pydantic-settings: YAML → CrawlerSettings
+└─ CLI-overrides (--urls, --max-pages, ...)
+└─ AdvancedCrawler.from_settings(cfg)
+└─ AsyncCrawler(...) # + storage
+└─ crawl(start_urls, max_pages)
+├─ SitemapParser.fetch_sitemap(url) # если URL похож на sitemap
+├─ CrawlerQueue.add_url(seed, depth=0)
+├─ N воркеров:
+│ get_next_with_depth() → _process_one(url, depth)
+└─ progress-репортер (tqdm + queue.get_stats())
+├─ stats.record_page(...) для каждого результата
+├─ export_to_json / export_to_html_report
+└─ close(): storage.close() → session.close()
 
-## 3. Таймауты
 
-`aiohttp.ClientTimeout` разбивает общий лимит на этапы:
+## 3. `_process_one` — ядро одной страницы
 
-| Параметр | Что ограничивает |
-|---|---|
-| `total` | Весь запрос: соединение + чтение |
-| `connect` | Получение соединения из пула + TCP/SSL handshake |
-| `sock_connect` | Только установка сокета |
-| `sock_read` | Ожидание данных между пакетами |
+_process_one(queue, url, depth, filter, start_host):
+try:
+status, html = _fetch_guarded(url) # см. §4
+parsed = HTMLParser.parse_html(html, url) # никогда не бросает
+storage.save({...}) # через RetryStrategy(OSError)
+if depth < max_depth:
+for link in parsed.links:
+if filter.allowed(link, start_host):
+queue.add_url(link, priority=-depth, depth=depth+1)
+queue.mark_processed(url, result)
+except PermanentError → mark_failed (без повторов)
+except TransientError → mark_failed
+except NetworkError → mark_failed
+except CircuitOpenError→ mark_failed
+except Exception → mark_failed + logger.exception
+return result
 
-Значения по умолчанию: `total=30, connect=5, sock_connect=3, sock_read=10`.
-Переопределяются через `AsyncCrawler(timeout=ClientTimeout(...))` — используется
-в тестах на таймауты.
 
-## 4. Обработка ошибок
+Правила:
+- **Дедупликация** только в `CrawlerQueue.add_url` (`_seen` + `_processed` + `_failed`).
+- **Фильтрация** до `add_url`, не после.
+- **Парсинг не роняет страницу** — ошибки парсинга идут в `result["parse_warning"]`,
+  `result["error"]` только для сетевых/HTTP.
 
-`raise_for_status()` превращает 4xx/5xx в `aiohttp.ClientResponseError`.
-Порядок `except` **критичен**:
+## 4. `_fetch_guarded` — цепочка вежливости и ошибок
 
-```
-ClientResponseError   # HTTP 4xx/5xx — самый узкий
-    ↓
-TimeoutError          # asyncio.TimeoutError
-    ↓
-ClientError           # сеть — базовый класс, самый широкий
-```
+Порядок слоёв (важен):
 
-Если поставить `ClientError` выше — он «съест» HTTP-ошибки, и снаружи будет
-невозможно отличить 404 от разрыва соединения.
+_get_session() # ленивая сессия + robots.session
 
-Маппинг:
+_check_robots(url) # fetch_robots (кэш по домену)
+→ если Disallow → PermanentError
 
-| aiohttp | наш класс | Доп. поля |
+circuit_breaker.allow_request(domain)
+→ если OPEN → CircuitOpenError (без сетевого запроса)
+
+sem.limit(url) # global + per-domain
+
+_fetch_with_retry(url):
+attempt_fn(attempt):
+_wait_before_request(url) # ← В КАЖДОЙ ПОПЫТКЕ
+rate_limiter.acquire(domain)
+min_delay + Crawl-delay + backoff + jitter
+timeout = _timeout_for_attempt(attempt) # ×1.5^attempt
+fetch_with_status(url, timeout)
+RetryStrategy.execute_with_retry(attempt_aware=True)
+
+circuit_breaker.record_success/failure
+
+
+Почему `_wait_before_request` **внутри** retry: повтор после 429/503/таймаута
+тоже должен проходить через RateLimiter/Crawl-delay — иначе повторные запросы
+обходят правила вежливости.
+
+## 5. Классификация ошибок (`utils.py`)
+
+AsyncClassException
+├── AsyncClientError
+│ ├── AsyncTimeoutError (retry)
+│ └── NetworkError (retry)
+└── AsyncClientResponseError (.status)
+├── TransientError (retry): 429, 500, 502, 503, 504, 529
+└── PermanentError (no retry): 400, 401, 403, 404, 405, 410
+└── CircuitOpenError
+
+RETRYABLE_STATUS = {429, 500, 502, 503, 504, 529}
+PERMANENT_STATUS = {400, 401, 403, 404, 405, 410}
+
+
+`fetch_with_status` **не** использует `raise_for_status()` — статусы
+классифицируются явно, чтобы 500 шёл в `TransientError`, 404 — в `PermanentError`.
+
+## 6. `RetryStrategy`
+execute_with_retry(coro, attempt_aware=False):
+attempts_by_type = defaultdict(int)
+while True:
+try:
+result = await coro(attempt=total_attempt) if attempt_aware else coro()
+return result
+except PermanentError:
+raise # без повторов
+except BaseException as e:
+attempts_by_type[type(e)] += 1
+if not retryable(e): raise
+if attempts_by_type[type(e)] > max_for_type(e): raise
+delay = _delay_for_attempt(per_type_attempt, e)
+await asyncio.sleep(delay)
+
+- `retry_on = (TransientError, NetworkError, AsyncTimeoutError)`.
+- `max_retries` **per-type**: `DEFAULT_POLICIES.get(type(e)).max_retries`,
+  fallback на `self.max_retries`.
+- `_delay_for_attempt(attempt, exc)`:
+  - `use_default_policies=True` → политика по типу (`TransientError`: initial 2.0,
+    `NetworkError`: initial 0.5, ...);
+  - иначе — `self.initial_delay * (self.backoff_factor ** attempt)` + jitter.
+- `attempt_aware=True` → в корутину передаётся `attempt=N`, чтобы `fetch_with_status`
+  мог **эскалировать таймаут** (`timeout_escalation ** attempt`).
+- `Retry-After` для 429: `fetch_with_status` спит `float(header)` **до** `raise TransientError`,
+  чтобы следующий retry не наложился на сервер.
+
+## 7. `CrawlerQueue`
+_heap: [(-priority, seq, url, depth)] # min-heap; -priority → max-priority
+_queued: set # в очереди
+_processed: dict[url → {time, size}]
+_failed: dict[url → error]
+_seen: set # всё, что когда-либо приняли
+in_progress: int # pop'нуто, но не mark*
+
+add_url(url, priority=0, depth=0) -> bool:
+если url in _seen: return False # дедупликация
+push; _seen.add; _queued.add
+_not_empty.set()
+
+get_next_with_depth() -> (url, depth) | None:
+loop:
+если heap: pop; _in_progress += 1; return (url, depth)
+если _in_progress == 0: return None # heap пуст И никто не работает
+_not_empty.clear(); wait(0.5s) # могут добавить ссылки по завершении
+
+mark_processed / mark_failed:
+_in_progress -= 1; _not_empty.set()
+
+get_next() — обёртка над get_next_with_depth (по ТЗ возвращает str)
+
+
+Условие «heap пуст **И** `_in_progress == 0`» — единственно корректное
+«всё закончено». Флаг `_closed` только ускоряет выход при отмене.
+
+## 8. `SemaphoreManager` и `RateLimiter`
+
+**SemaphoreManager** — двухуровневый:
+limit(url):
+domain = urlparse(url).netloc
+лениво создать domain_sem[domain] = Semaphore(per_domain_limit) # под _lock
+async with global_sem: # порядок захвата global → domain (нет deadlock)
+async with domain_sem:
+_active[domain] += 1; _active_total += 1
+try: yield
+finally: счётчики -= 1
+
+**RateLimiter** — fixed-window per key:
+acquire(domain):
+key = domain if per_domain else "global"
+под _lock:
+wait_for = max(0, _next_allowed[key] - now)
+_next_allowed[key] = max(now, _next_allowed[key]) + interval
+if wait_for > 0: await sleep(wait_for)
+
+`interval = 1 / requests_per_second`. Сон **вне** лока — параллельные корутины
+ждут каждый свой слот, не сериализуясь.
+
+## 9. `RobotsParser`
+
+- Кэш `dict[domain → RobotFileParser]` + `_crawl_delays[domain → float]`.
+- Per-domain `asyncio.Lock` → параллельные `fetch_robots` для одного домена
+  не дублируют загрузку.
+- `fetch_robots(url, rate_limiter=...)`: robots.txt тоже проходит через лимитер.
+- 404/5xx/сеть → `parser.parse([])` (allow all) + `_crawl_delays[domain]=0.0`.
+- **`Crawl-delay` парсится вручную** (`_parse_crawl_delay`), потому что
+  `RobotFileParser` использует `int()` и теряет `0.4`.
+- Нормализация UA до product-token: `MyBot/1.0` → `mybot`, сравнение с
+  `User-agent: MyBot` через `token in current_agents`.
+- Приоритет групп: специфичная группа > wildcard `*`.
+- `current_agents` **сбрасывается** при переходе к следующей группе.
+
+## 10. `HTMLParser`
+parse_html(html, url) -> dict:
+если not html → {error: "empty html"}
+soup = lxml (fallback html.parser)
+для каждого extract_* — try/except:
+ошибка → result["error"] = "<key>: <e>", продолжаем
+result["title"] = metadata["title"]
+
+`extract_links`:
+- `urljoin(base_url, href)`;
+- отбрасывает `javascript:`, `mailto:`, `tel:`, `#frag`;
+- оставляет только `http/https` с `netloc`;
+- `urldefrag` для нормализации (`#top` → тот же URL);
+- дедупликация в `set`.
+
+## 11. `SitemapParser`
+fetch_sitemap(url) -> list[str]:
+_collect(url, depth=0, seen_sitemaps=set, out=[])
+если depth > max_depth или len(seen) >= max_sitemaps: return
+content = _download(url) # gzip-детект по магии 1f 8b
+root = lxml.fromstring(recover=True)
+если //sitemap/loc → рекурсия для каждого
+если //url/loc → out.append
+return out
+
+Всегда плоский список; рекурсия и safeguard — внутренние.
+
+## 12. Storage
+
+Общий интерфейс: `save(dict)` + `close()`, оба `async`.
+
+- **JSONStorage** — JSON Lines (`json.dumps(line)` + `\n`), буфер
+  `flush_every`, `aiofiles`. Устойчив к падению на середине.
+- **CSVStorage** — `csv.writer` в `StringIO`, один `write` на пачку,
+  `QUOTE_MINIMAL`, заголовок один раз. Списки/словари → количество/`str`.
+- **SQLiteStorage** — `executemany` batch (`batch_size`), `INSERT OR REPLACE`
+  (upsert по `UNIQUE(url)`), индексы на `url`/`crawled_at`/`status_code`,
+  `aiosqlite`. `links`/`metadata` — JSON-строки.
+
+Интеграция в `AsyncCrawler`:
+- `_save_page(page)` — одиночное сохранение через `RetryStrategy(OSError)`;
+- `_save_page_batched` — буфер + flush по `storage_batch_limit`;
+- ошибки storage **не пробрасываются** (`_storage_stats["failed"] += 1`);
+- `close()` — `try: flush + storage.close() finally: session.close()`, чтобы
+  сессия `aiohttp` закрылась даже при падении storage.
+
+## 13. `CircuitBreaker`
+
+Состояния на домен:
+CLOSED → allow; failures окно < threshold
+OPEN → deny (CircuitOpenError); до opened_until
+HALF_OPEN → allow ровно один запрос:
+success → CLOSED
+failure → OPEN (новый recovery_timeout)
+
+- `deque(maxlen=200)` — скользящее окно `window_seconds`.
+- `PermanentError` **не** считается поломкой домена (404 ≠ «сайт лежит»).
+- `half_open_in_flight: bool` — чтобы N воркеров не ушли «проверять» сразу.
+
+## 14. `CrawlerStats`
+
+Mutable-счётчик с `asyncio.Lock`:
+record_page(url, status_code, success):
+total_pages += 1; successful/failed += 1
+status_codes[code] += 1
+domains[netloc] += 1
+
+get_stats():
+elapsed = (end_time or now) - start_time
+{total, success, failed, elapsed_sec, pages_per_sec,
+status_codes: most_common, top_domains: most_common(10)}
+## 15. Конфигурация и CLI
+
+`CrawlerSettings` (pydantic-settings):
+- читает `config.yaml` (`yaml_file=`) + env `CRAWLER_*` + nested (`CRAWLER_STORAGE__TYPE`);
+- валидация типов **до** запуска;
+- `load_config(path)` → `CrawlerSettings(_yaml_file=path)` или дефолт.
+
+`cli.main(argv)`:
+parse_args → Namespace
+cfg = load_config(--config)
+overrides = {k: v for CLI-аргументов, если v is not None} # respect_robots default=None!
+cfg = cfg.model_copy(update=overrides) # CLI > YAML > defaults
+AdvancedCrawler.from_settings(cfg)
+await crawl(); export_to_json(--output); export_to_html_report("report.html")
+return 0 | 1 (ошибка)
+
+`--respect-robots` — `default=None`, иначе `store_true` всегда `False` и
+перебивает YAML `respect_robots: true`.
+
+## 16. Логирование
+
+- **Консоль** — `%(asctime)s %(levelname)s %(name)s: %(message)s` в `stderr`.
+- **Файл** — JSON (ts, level, logger, msg, module, line) через
+  `RotatingFileHandler(maxBytes=10MB, backupCount=5)`.
+- Библиотечные модули только `getLogger(__name__)`, `basicConfig`/handlers —
+  в `setup_logging()` из точки входа.
+
+## 17. Прогресс
+
+`tqdm.asyncio`:
+- `total=max_pages` (верхняя граница);
+- ручной `bar.update(delta)` из `progress`-репортера по `queue.get_stats()["total_done"]`;
+- `set_postfix(queued=..., failed=...)`;
+- закрывается в `finally` (или по `stop_event`).
+
+## 18. Ошибки: принцип «не падать»
+
+- `_save_page` ловит **всё** — краулинг продолжается.
+- `parse_html` ловит **всё** — страница попадает в результаты с `parse_warning`.
+- `_process_one` ловит **всё**, кроме `CancelledError` — воркер не умирает.
+- `close()` — `try/finally` вокруг storage, сессия закрывается всегда.
+- `crawl()` — `try/finally` вокруг `gather(workers)`, `queue.close()` +
+  `progress_task.cancel()`.
+
+## 19. Метрики — что с чем сходится
+
+| Метрика | Формула | Инвариант |
 |---|---|---|
-| `aiohttp.ClientResponseError` | `AsyncClientResponseError` | `.status` |
-| `asyncio.TimeoutError` | `AsyncTimeoutError` | — |
-| `aiohttp.ClientError` | `AsyncClientError` | — |
+| `requests_per_sec` | `requests / elapsed` | — |
+| `average_delay` | `elapsed / requests` | `requests_per_sec × average_delay ≈ 1` |
+| `total_wait_sum` | Σ `wait_for` в `_wait_before_request` | может **> elapsed** (параллельные sleep) |
+| `avg_wait_per_attempt` | `total_wait_sum / requests` | не равно `average_delay` при параллельности |
+| `rate_per_sec` (queue) | `total_done / elapsed` | — |
+| `pages_per_sec` (stats) | `total_pages / elapsed` | — |
 
-Все три наследуются от `AsyncClassException`, ловятся одним `except` при
-необходимости.
+`average_delay` = `total_delay/requests` — **баг**; правильный инвариант —
+`elapsed/requests` (проверяется в `test_request_stats_consistent`).
 
-## 5. Параллельность
 
-`fetch_urls` использует `asyncio.gather(..., return_exceptions=True)`:
-
-```python
-tasks = [self.fetch_url(u) for u in urls]
-gathered = await asyncio.gather(*tasks, return_exceptions=True)
-```
-
-- `return_exceptions=True` — одна упавшая задача **не отменяет** остальные.
-- Проверка `isinstance(result, BaseException)` (не `Exception`!) — иначе
-  `CancelledError`/`KeyboardInterrupt`/`SystemExit` не отфильтруются и попадут
-  в `dict[str, str]` как значение.
-- Сломанные URL **логируются**, но отсутствуют в результате. Это осознанный
-  выбор: `fetch_urls` — «дай то, что удалось». Если нужны все URL (включая
-  ошибки), используем `fetch_with_status` + свой `gather` (см. `demo.py::probe`).
-
-### `fetch_url` vs `fetch_with_status`
-
-Одна реализация — `fetch_with_status` (вся логика, ошибки, логи). `fetch_url` —
-тонкая обёртка `_, text = await self.fetch_with_status(url); return text`.
-Это соблюдает контракт ТЗ (`-> str`) и не дублирует код.
-
-Сливать в один метод с флагом `return_status: bool` — **антипаттерн**:
-тип возврата `str | tuple[int, str]` ломает типизацию и автодополнение.
-
-## 6. Логирование
-
-Уровни:
-
-- `INFO` — старт загрузки и успешное завершение (`status`, длина тела)
-- `ERROR` — ошибка с URL и типом (`HTTP 404`, `timeout`, `network`)
-
-Конфигурируется стандартно через `logging.basicConfig(...)` в точке входа.
-В `demo.py` уровень `WARNING` (чистый вывод), в проде — `INFO`.
-
-## 7. Демонстрация (`demo.py`)
-
-1. Набор из 10 URL: медленные (`/delay/N`), валидные, 404, несуществующий хост.
-2. `probe()` — обёртка над `fetch_with_status`, **никогда** не бросает:
-   возвращает `dict(url, status, size, error)`.
-3. Два прогона: `run_parallel` (`gather`) и `run_sequential` (цикл `await`).
-4. Печать таблицы + расчёт ускорения `seq_time / par_time`.
-
-Ожидаемый результат на httpbin:
-
-```
->>> Ускорение параллельной загрузки: x4.63
-    последовательно: 14.85 сек, параллельно: 3.21 сек
-```
-
-Цифры зависят от сети — это иллюстрация, а не бенчмарк.
-
-## 8. Тесты
-
-Локальный `aiohttp`-сервер через `aiohttp_server` (`pytest-aiohttp`) — никаких
-внешних запросов, тесты быстрые и детерминированные. Три эндпоинта:
-`/ok`, `/slow?delay=N`, `/missing` (404), `/boom` (500).
-
-| Сценарий | Тест | Что проверяет |
-|---|---|---|
-| Валидные URL | `test_fetch_url_valid`, `test_fetch_urls_parallel_all_ok` | `str` возвращается, пул работает |
-| HTTP 404/500 | `test_404_...`, `test_500_...` | `AsyncClientResponseError.status` |
-| Несуществующий хост | `test_unreachable_host_raises_client_error` | `AsyncClientError` |
-| `fetch_urls` терпит сбои | `test_fetch_urls_skips_failures` | результат только успешные |
-| Таймаут | `test_timeout_raises` | `AsyncTimeoutError` |
-| Таймаут в `fetch_urls` | `test_timeout_in_fetch_urls_is_logged` | есть `ERROR` в `caplog` |
-| Параллельно быстрее | `test_parallel_faster_than_sequential` | `parallel < sequential / 2` |
-| Лимит соединений | `test_max_concurrent_respected` | волны по `max_concurrent` |
-
-`asyncio_mode = auto` в `pytest.ini` убирает `@pytest.mark.asyncio`.
-
-## 9. Известные ограничения
-
-- `fetch_urls` возвращает только успешные URL (см. §5).
-- `fetch_url` бросает на любом 4xx/5xx (`raise_for_status`).
-- Нет ретраев и backoff — при необходимости обернуть `fetch_with_status` в
-  `tenacity`/ручной цикл.
-- Нет rate limiting по времени (`asyncio.Semaphore` + sleep) — сейчас только
-  лимит соединений.
-- `close()` без `asyncio.sleep`: современные версии `aiohttp` корректно
-  закрывают сокеты; «мягкое» закрытие — через `connector.close()`.

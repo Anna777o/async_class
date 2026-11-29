@@ -9,7 +9,7 @@ from models import AsyncCrawler
 from models import JSONStorage
 from models import CSVStorage
 from models import SQLiteStorage
-
+import io   
 
 async def start_site(port: int = 8769) -> web.AppRunner:
     async def index(request):

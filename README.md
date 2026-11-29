@@ -1,69 +1,63 @@
 # Async Crawler
 
-Асинхронный загрузчик страниц на `aiohttp`: параллельные запросы, ограничение
-конкурентности, таймауты, connection pooling, обработка сетевых/HTTP-ошибок,
-логирование. Детали реализации — в [ALGORITHM.md](ALGORITHM.md).
-
-## Возможности
-
-- Параллельная загрузка (`asyncio.gather`)
-- Лимит соединений (`max_concurrent`)
-- Таймауты (`connect`, `sock_read`, `total`)
-- Единый пул соединений (`aiohttp.TCPConnector`)
-- Ошибки → `AsyncClientError` / `AsyncTimeoutError` / `AsyncClientResponseError`
-- Логирование старта, успеха и ошибок с URL и типом
+Асинхронный краулер на `aiohttp`: параллельные запросы, очередь с приоритетами,
+robots.txt, rate limiting, retry, circuit breaker, парсинг HTML, storage
+(JSON/CSV/SQLite), sitemap, статистика, HTML-отчёт, YAML-конфиг, CLI.
 
 ## Установка
 
 ```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-pip install -r requirements-dev.txt                 # для тестов
-```
+pip install -r requirements-dev.txt   # для тестов
 
-## Быстрый старт
-
-```python
+Старт:
 import asyncio
 from models import AsyncCrawler
 
 async def main():
-    urls = ["https://example.com", "https://httpbin.org/delay/1"]
-    async with AsyncCrawler(max_concurrent=5) as crawler:
-        results = await crawler.fetch_urls(urls)
-    print(f"Загружено {len(results)} страниц")
+    async with AsyncCrawler(max_concurrent=5, respect_robots=True) as c:
+        results = await c.crawl(["https://example.com"], max_pages=20)
+        print(f"Обработано {len(results)} страниц")
 
-if __name__ == "__main__":
-    asyncio.run(main())
-```
+asyncio.run(main())
+CLI:
+python -m src.cli --urls https://example.com --max-pages 50 --output out/results.json
+python -m src.cli --config config.yaml
 
-## API
+Фасад:
+from src.advanced_crawler import AdvancedCrawler
 
-| Метод | Возвращает | Назначение |
-|---|---|---|
-| `AsyncCrawler(max_concurrent=10, timeout=None)` | — | Ленивая сессия, переиспользуется |
-| `await fetch_url(url)` | `str` | Тело страницы |
-| `await fetch_with_status(url)` | `(int, str)` | Тело + статус (для демо/тестов) |
-| `await fetch_urls(urls)` | `dict[str, str]` | Параллельно; ошибки логируются, не пробрасываются |
-| `await close()` | — | Закрыть сессию (или `async with`) |
+crawler = AdvancedCrawler.from_config("config.yaml")
+await crawler.crawl()
+print(crawler.get_stats())
+crawler.export_to_html_report("report.html")
+await crawler.close()
 
-## Запуск
+Возможности
+Загрузка: параллельно, connection pooling, таймауты, max_depth/max_pages,
+фильтры (same_domain_only, include/exclude_patterns)
 
-```bash
-python demo.py     # сравнение параллельной и последовательной загрузки
-pytest -v          # тесты на локальном aiohttp-сервере, без сети
-```
+Вежливость: robots.txt (Disallow, Crawl-delay), rate limiting
+(global/per-domain), min_delay, jitter, SemaphoreManager
 
-## Тесты
+Ошибки: TransientError/PermanentError/NetworkError/AsyncTimeoutError,
+RetryStrategy (per-type backoff, Retry-After для 429),
+CircuitBreaker (open/half-open/close)
 
-`pytest.ini`:
-```ini
-[pytest]
-asyncio_mode = auto
-testpaths = tests
-```
+Данные: HTMLParser (текст, ссылки, метаданные, изображения, таблицы),
+SitemapParser (index + .gz), storage (batch, upsert, индексы)
 
-Покрытие: валидные URL, 404/500, несуществующий хост, таймауты,
-`fetch_urls` пропускает ошибки, параллельно быстрее последовательного,
-лимит `max_concurrent` соблюдается.
+Отчётность: CrawlerStats, export_to_json, export_to_html_report
+(Jinja2), логи в консоль + JSON-файл с ротацией, tqdm-прогресс
 
+Управление: YAML-конфиг (CLI > YAML > defaults), argparse CLI
+
+Запуск тестов:
+pytest -v       
+Покрытие: fetch_*, robots, rate limiter, retry, circuit breaker, очередь,
+storage, sitemap, конфиг. Все тесты — на локальном aiohttp-сервере, без сети.
+
+Конфигурация
+Приоритет: CLI > YAML > defaults. Пример — config.yaml в корне.
+Env: CRAWLER_MAX_PAGES, CRAWLER_STORAGE__TYPE и т.д.
