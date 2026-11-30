@@ -18,7 +18,8 @@
         "description": "",
         "keywords": []
       },
-      "error": null
+      "error": null,
+      "status_code": 200
     },
     "http://127.0.0.1:8766/page/1": {
       "url": "http://127.0.0.1:8766/page/1",
@@ -31,7 +32,8 @@
         "description": "",
         "keywords": []
       },
-      "error": null
+      "error": null,
+      "status_code": 200
     },
     "http://127.0.0.1:8766/page/2": {
       "url": "http://127.0.0.1:8766/page/2",
@@ -44,7 +46,8 @@
         "description": "",
         "keywords": []
       },
-      "error": null
+      "error": null,
+      "status_code": 200
     },
     "http://127.0.0.1:8766/page/3": {
       "url": "http://127.0.0.1:8766/page/3",
@@ -57,7 +60,8 @@
         "description": "",
         "keywords": []
       },
-      "error": null
+      "error": null,
+      "status_code": 200
     },
     "http://127.0.0.1:8766/page/4": {
       "url": "http://127.0.0.1:8766/page/4",
@@ -70,7 +74,8 @@
         "description": "",
         "keywords": []
       },
-      "error": null
+      "error": null,
+      "status_code": 200
     },
     "http://127.0.0.1:8766/page/5": {
       "url": "http://127.0.0.1:8766/page/5",
@@ -83,7 +88,8 @@
         "description": "",
         "keywords": []
       },
-      "error": null
+      "error": null,
+      "status_code": 200
     }
   },
   "failed": {
@@ -94,11 +100,11 @@
     "blocked_robots": 1,
     "last_request": null,
     "circuit_open_skipped": 0,
-    "requests_per_sec": 1.9530550931368102,
-    "average_delay": 0.5120183263206854,
-    "elapsed_sec": 3.0721099579241127,
-    "total_wait_sum": 4.819900429667215,
-    "avg_wait_per_attempt": 0.8033167382778692,
+    "requests_per_sec": 1.9092364635253478,
+    "average_delay": 0.5237695901499441,
+    "elapsed_sec": 3.142617540899664,
+    "total_wait_sum": 4.952885858919835,
+    "avg_wait_per_attempt": 0.8254809764866392,
     "blocked_ratio": 0.16666666666666666,
     "circuit_breaker": {
       "127.0.0.1:8766": {
@@ -117,7 +123,7 @@
     "processed": 6,
     "failed": 1,
     "total_done": 7,
-    "rate_per_sec": 2.2787090377933032,
-    "elapsed_sec": 3.07
+    "rate_per_sec": 2.2274935744165307,
+    "elapsed_sec": 3.14
   }
 }

@@ -2,10 +2,10 @@ import argparse
 import asyncio
 import logging
 import sys
-
-from config import load_config
-from models import AdvancedCrawler
-
+from .models import setup_logging
+from .config import load_config
+from .models import AdvancedCrawler
+import logging.handlers  
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="crawler", description="Advanced async crawler")
@@ -33,7 +33,7 @@ async def _run(args: argparse.Namespace) -> int:
     if args.log_level: overrides["log_level"] = args.log_level
 
     cfg = cfg.model_copy(update=overrides)
-
+    setup_logging(level=cfg.log_level, log_file=cfg.log_file)
     crawler = AdvancedCrawler.from_settings(cfg)
     try:
         await crawler.crawl()

@@ -4,8 +4,8 @@ import logging
 
 from aiohttp import web
 
-from models import AdvancedCrawler
-from config import CrawlerSettings, StorageConfig
+from .models import AdvancedCrawler
+from .config import CrawlerSettings, StorageConfig
 
 
 async def start_site(port: int = 8770) -> web.AppRunner:

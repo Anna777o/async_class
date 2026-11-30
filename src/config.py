@@ -4,9 +4,13 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
-
-
+import yaml
+from pathlib import Path
+import logging.handlers  
+from pydantic_settings import (
+    BaseSettings, SettingsConfigDict, YamlConfigSettingsSource,
+    PydanticBaseSettingsSource,
+)
 class StorageConfig(BaseModel):
     type: Literal["json", "csv", "sqlite"] = "json"
     path: str = "out/results.jsonl"
@@ -38,9 +42,26 @@ class CrawlerSettings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_file: str | None = "logs/crawler.log"
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (
+            init_settings,
+            env_settings,
+            YamlConfigSettingsSource(settings_cls),
+        )
+
 
 def load_config(path: str | None = None) -> CrawlerSettings:
     if path:
-        return CrawlerSettings(_yaml_file=path)   # type: ignore[call-arg]
+
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        return CrawlerSettings(**data)
     return CrawlerSettings()
 

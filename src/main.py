@@ -2,8 +2,8 @@ import asyncio
 import logging
 import time
 import json
-from models import AsyncCrawler, HTMLParser
-from utils import AsyncClientError, AsyncTimeoutError, AsyncClientResponseError
+from .models import AsyncCrawler, HTMLParser
+from .utils import AsyncClientError, AsyncTimeoutError, AsyncClientResponseError
 import aiohttp
 from aiohttp import web
 

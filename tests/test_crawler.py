@@ -5,9 +5,9 @@ import aiohttp
 import pytest
 from aiohttp import web
 import json
-from models import HTMLParser
-from models import AsyncCrawler, URLFilter, CrawlerQueue, RateLimiter, RobotsParser, RetryStrategy, JSONStorage, CSVStorage, SQLiteStorage, AdvancedCrawler
-from utils import (
+from src.models import HTMLParser
+from src.models import AsyncCrawler, URLFilter, CrawlerQueue, RateLimiter, RobotsParser, RetryStrategy, JSONStorage, CSVStorage, SQLiteStorage, AdvancedCrawler
+from src.utils import (
     AsyncClientError,
     AsyncTimeoutError,
     AsyncClientResponseError,
@@ -16,7 +16,7 @@ from utils import (
     PermanentError,
     CircuitOpenError
 )
-from circuit_breaker import CircuitBreaker
+from src.circuit_breaker import CircuitBreaker
 from urllib.parse import urlparse
 import io   
 
@@ -105,7 +105,7 @@ async def test_fetch_urls_skips_failures(test_server):
 
 async def test_timeout_raises(test_server):
     timeout = aiohttp.ClientTimeout(total=1, connect=1, sock_connect=1, sock_read=1)
-    async with AsyncCrawler(timeout=timeout) as c:
+    async with AsyncCrawler(timeout=timeout, max_retries=0, ) as c:
         url = str(test_server.make_url("/slow?delay=2"))  # сервер спит 2с
         with pytest.raises(AsyncTimeoutError):
             await c.fetch_url(url)
@@ -117,7 +117,7 @@ async def test_timeout_in_fetch_urls_is_logged(test_server, caplog):
     slow = str(test_server.make_url("/slow?delay=2"))
     fast = str(test_server.make_url("/ok"))
 
-    async with AsyncCrawler(timeout=timeout) as c:
+    async with AsyncCrawler(timeout=timeout,  max_retries=0,) as c:
         results = await c.fetch_urls([slow, fast])
 
     assert fast in results

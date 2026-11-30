@@ -3,7 +3,8 @@ from __future__ import annotations
 import socket
 import asyncio
 import logging
-from urllib.parse import urljoin, urlparse
+import logging.handlers  
+from urllib.parse import urljoin, urlparse, urldefrag
 import json
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -12,7 +13,7 @@ import aiosqlite
 from datetime import datetime
 from bs4 import BeautifulSoup
 from typing import Any, Dict, Optional
-from utils import AsyncClientError, AsyncTimeoutError, AsyncClientResponseError, TransientError, NetworkError, PermanentError, CircuitOpenError
+from .utils import AsyncClientError, AsyncTimeoutError, AsyncClientResponseError, TransientError, NetworkError, PermanentError, CircuitOpenError
 import time
 import heapq
 import aiohttp
@@ -23,9 +24,12 @@ from urllib.robotparser import RobotFileParser
 from collections import defaultdict
 from typing import Awaitable, Callable, TypeVar
 from dataclasses import dataclass, field
-from circuit_breaker import CircuitBreaker
+from .circuit_breaker import CircuitBreaker
 import io   
 import csv 
+from bs4 import XMLParsedAsHTMLWarning
+import warnings
+warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +100,7 @@ class AsyncCrawler:
         self.retry_strategy = RetryStrategy(
             max_retries=max_retries,
             backoff_factor=backoff_factor,
-            retry_on=[TransientError, NetworkError],
+            
         )
         self.circuit_breaker: CircuitBreaker | None = (
             CircuitBreaker(
@@ -434,9 +438,11 @@ class AsyncCrawler:
         result = {
             "url": url, "depth": depth, "title": "", "text": "",
             "links": [], "metadata": {}, "error": None,
+            "status_code": 0, 
         }
         try:
             status, html = await self._fetch_guarded(url)
+            result["status_code"] = status  
             parsed = await self.parser.parse_html(html, url)
 
             result.update({
@@ -486,9 +492,11 @@ class AsyncCrawler:
             await queue.mark_failed(url, result["error"])
         except AsyncClientResponseError as e:
             result["error"] = f"HTTP {e.status}"
+            result["status_code"] = e.status   
             await queue.mark_failed(url, result["error"])
         except AsyncTimeoutError:
             result["error"] = "timeout"
+            result["status_code"] = 0
             await queue.mark_failed(url, result["error"])
         except AsyncClientError as e:
             msg = str(e)
@@ -511,100 +519,115 @@ class AsyncCrawler:
         include_patterns: list[str] | None = None,
         exclude_patterns: list[str] | None = None,
         progress_every: int = 1,
-    ) -> dict[str, dict]:
-        queue = CrawlerQueue()
-        self.queue = queue  
+        ) -> dict[str, dict]:
+        if not start_urls:
+            logger.info("crawl: start_urls пуст")
+            return {}
 
-        start_host = urlparse(start_urls[0]).netloc #if start_urls else None
+        queue = CrawlerQueue()
+        self.queue = queue
+        self.failed_urls: dict[str, str] = {}
+
+        start_host = urlparse(start_urls[0]).netloc if start_urls else None
         flt = URLFilter(
-            same_domain_only=same_domain_only,
-            include_patterns=include_patterns,
-            exclude_patterns=exclude_patterns,
+        same_domain_only=same_domain_only,
+        include_patterns=include_patterns,
+        exclude_patterns=exclude_patterns,
         )
 
-        results: dict[str, dict] = {}
         for u in start_urls:
+            u, _ = urldefrag(u)
             if flt.allowed(u, start_host):
                 await queue.add_url(u, priority=0, depth=0)
 
         if not queue:
-            logger.info("Нет URL для обхода после фильтрации")
-            return results
-        
+            logger.info("crawl: нет URL после фильтрации")
+            return {}
+
+        results: dict[str, dict] = {}
+        failed: dict[str, str] = {}
         stop = asyncio.Event()
-        pages_done = 0
 
-        pages_lock = asyncio.Lock()
-        reserved_pages = 0
-        async def reserve_page() -> bool: 
-            nonlocal reserved_pages
+        state_lock = asyncio.Lock()
+        remaining = max_pages              # ← общий лимит, не только успехов
 
-            async with pages_lock:
-                if len(results) + reserved_pages >= max_pages:
+        async def try_reserve() -> bool:
+            nonlocal remaining
+            async with state_lock:
+                if remaining <= 0:
                     return False
-
-                reserved_pages += 1
+                remaining -= 1
                 return True
 
-        async def release_page(success: bool, url: str, result: dict):
-            nonlocal reserved_pages
+        async def release_reserve() -> None:
+            nonlocal remaining
+            async with state_lock:
+                remaining = min(remaining + 1, max_pages)
 
-            async with pages_lock:
-                reserved_pages -= 1
-
+        async def release_page(success: bool, url: str, result: dict) -> None:
+            async with state_lock:
                 if success:
                     results[url] = result
+                else:
+                    failed[url] = result.get("error", "unknown")
 
-                if len(results) >= max_pages:
+        async def worker() -> None:
+            while not stop.is_set():
+                if not await try_reserve():
                     stop.set()
                     queue.close()
-        
-        async def progress():
+                    return
+
+                item = await queue.get_next_with_depth()
+                if item is None:
+                # очередь пуста и никто не работает — вернуть резерв
+                    await release_reserve()
+                    return
+
+                url, depth = item
+                try:
+                    result = await self._process_one(
+                    queue, url, depth, flt, start_host,
+                    )
+                except asyncio.CancelledError:
+                # отмена — вернуть резерв и пробросить
+                    await release_reserve()
+                    raise
+                except Exception as e:  # noqa: BLE001 — не роняем воркер
+                    logger.exception("worker: неожиданная ошибка при %s", url)
+                    result = {"url": url, "depth": depth, "error": f"unexpected: {e}"}
+
+                await release_page(result.get("error") is None, url, result)
+
+        stop_progress = asyncio.Event()
+        pages_done = 0
+
+        async def progress() -> None:
             nonlocal pages_done
-            while not stop.is_set():
+            while not stop_progress.is_set():
                 s = queue.get_stats()
                 if s["total_done"] != pages_done:
                     pages_done = s["total_done"]
                     logger.info(
-                        "Прогресс: done=%d queued=%d failed=%d rate=%.2f/s",
-                        s["total_done"], s["queued"], s["failed"], s["rate_per_sec"],
+                    "Прогресс: done=%d (ok=%d fail=%d) queued=%d rate=%.2f/s",
+                    s["total_done"], len(results), len(failed),
+                    s["queued"], s["rate_per_sec"],
                     )
-                await asyncio.sleep(0.5)
+                try:
+                    await asyncio.wait_for(stop_progress.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
 
-        async def worker():
-            while not stop.is_set():
-                if not await reserve_page():
-                    stop.set()
-                    queue.close()
-                    return
-                item = await queue.get_next_with_depth()
-                if item is None:
-                    return
-  
-                url, depth = item
-                
-                result = await self._process_one(
-                    queue,
-                    url,
-                    depth,
-                    flt,
-                    start_host,
-                        )
-
-                await release_page(
-                    result["error"] is None,
-                    url,
-                    result,
-                )
 
         n_workers = max(1, min(self.max_concurrent, 20))
-        workers = [asyncio.create_task(worker()) for _ in range(n_workers)]
-        prog_task = asyncio.create_task(progress())
+        workers = [asyncio.create_task(worker(), name=f"crawl-worker-{i}")
+                for i in range(n_workers)]
+        prog_task = asyncio.create_task(progress(), name="crawl-progress")
 
         try:
             await asyncio.gather(*workers)
         finally:
-            stop.set()
+            stop_progress.set()
             queue.close()
             prog_task.cancel()
             try:
@@ -612,7 +635,12 @@ class AsyncCrawler:
             except asyncio.CancelledError:
                 pass
 
-        logger.info("Краулинг завершён: %d страниц", len(results))
+    
+        self.failed_urls = failed
+        logger.info(
+        "Краулинг завершён: успешно=%d, ошибок=%d, лимит max_pages=%d",
+            len(results), len(failed), max_pages,
+        )
         return results
 
     def get_request_stats(self) -> dict:
@@ -1497,6 +1525,8 @@ class JSONStorage(DataStorage):
 
     async def close(self) -> None:
         async with self._lock:
+            if self._file is None and not self._buffer:     
+                return
             await self._flush_locked()
             if self._file is not None:
                 await self._file.close()
@@ -1585,6 +1615,8 @@ class CSVStorage(DataStorage):
 
     async def close(self) -> None:
         async with self._lock:
+            if self._file is None and not self._buffer:     
+                return
             await self._flush_locked()
             if self._file is not None:
                 await self._file.close()
@@ -1688,14 +1720,13 @@ class SQLiteStorage(DataStorage):
 
     async def close(self) -> None:
         async with self._lock:
-            if self._db is not None:
-                await self._flush_locked()
-                await self._db.close()
-                self._db = None
-        logger.info(
-            "SQLiteStorage: сохранено %d, отклонено %d",
-            self._saved, self._rejected,
-        )
+            if self._db is None:
+                return
+            await self._flush_locked()
+            await self._db.close()
+            self._db = None
+        logger.info("SQLiteStorage: сохранено %d, отклонено %d",
+                self._saved, self._rejected)
 
     async def read_all(self, limit: int = 100) -> list[dict]:
         if self._db is None:
@@ -1927,7 +1958,7 @@ class ProgressReporter:
         self.bar.close()
 
 
-from config import CrawlerSettings, load_config
+from .config import CrawlerSettings, load_config
 import sys
 
 class AdvancedCrawler:
@@ -1957,6 +1988,7 @@ class AdvancedCrawler:
 
     @classmethod
     def from_settings(cls, settings: CrawlerSettings) -> "AdvancedCrawler":
+        setup_logging(level=settings.log_level, log_file=settings.log_file)
         return cls(settings)
 
     def _make_storage(self, s: CrawlerSettings):
@@ -1970,10 +2002,13 @@ class AdvancedCrawler:
         raise ValueError(f"Unknown storage type: {sc.type}")
 
     async def crawl(self) -> None:
+
         await self.crawler.__aenter__()
         try:
+        # sitemap
             self._sitemap = SitemapParser(self.crawler._session)
             start_urls = list(self.settings.urls)
+
             for u in list(start_urls):
                 if u.endswith((".xml", ".xml.gz")) or "sitemap" in u.lower():
                     discovered = await self._sitemap.fetch_sitemap(u)
@@ -1981,20 +2016,31 @@ class AdvancedCrawler:
                     logger.info("Sitemap %s: +%d URLs", u, len(discovered))
 
             results = await self.crawler.crawl(
-                start_urls=start_urls,
-                max_pages=self.settings.max_pages,
-                include_patterns=self.settings.include_patterns or None,
-                exclude_patterns=self.settings.exclude_patterns or None,
+            start_urls=start_urls,
+            max_pages=self.settings.max_pages,
+            include_patterns=self.settings.include_patterns or None,
+            exclude_patterns=self.settings.exclude_patterns or None,
             )
+            failed = getattr(self.crawler, "failed_urls", {})
 
+        # успех + failed в статистику
             for url, r in results.items():
                 await self.stats.record_page(
-                    url, r.get("status_code", 200), r.get("error") is None,
+                url, r.get("status_code", 0), success=True,
                 )
+            for url, error in failed.items():
+                code = 0
+                if isinstance(error, str) and error.startswith("HTTP "):
+                    try:
+                        code = int(error.split()[1])
+                    except (IndexError, ValueError):
+                        code = 0
+                await self.stats.record_page(url, code, success=False)
+
             self.stats.finish()
-            logger.info("Crawl done: %s", self.stats.get_stats())
+            logger.info("AdvancedCrawler: %s", self.stats.get_stats())
         finally:
-            await self.crawler.close()
+            pass
 
     def get_stats(self) -> dict:
         return self.stats.get_stats()
@@ -2007,8 +2053,8 @@ class AdvancedCrawler:
 
     async def close(self) -> None:
         await self.crawler.close()
-        if self._storage:
-            await self._storage.close()
+        #if self._storage:
+        #    await self._storage.close()
 
 
 def setup_logging(level: str = "INFO", log_file: str | None = None) -> None:

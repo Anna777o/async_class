@@ -2,7 +2,7 @@ import asyncio
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from utils import CircuitOpenError
+from .utils import CircuitOpenError
 import logging
 
 
