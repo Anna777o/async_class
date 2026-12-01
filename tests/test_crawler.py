@@ -16,6 +16,7 @@ from src.utils import (
     PermanentError,
     CircuitOpenError
 )
+from src.config import CrawlerSettings, StorageConfig
 from src.circuit_breaker import CircuitBreaker
 from urllib.parse import urlparse
 import io   
@@ -922,6 +923,61 @@ async def test_json_storage_retries_on_oserror(tmp_path, monkeypatch):
     assert storage._calls >= 3
     assert c.get_storage_stats()["saved"] == 1
     assert c.get_storage_stats()["failed"] == 0
+
+
+@pytest.fixture
+async def mixed_site(aiohttp_server):
+    async def index(request):
+        return web.Response(
+            text='<html><body>'
+                 '<a href="/ok">ok</a>'
+                 '<a href="/404">404</a>'
+                 '<a href="/503">503</a>'
+                 '<a href="/429">429</a>'
+                 '</body></html>',
+            content_type="text/html",
+        )
+    async def ok(request):
+        return web.Response(text="<html>ok</html>", content_type="text/html")
+    async def not_found(request):
+        raise web.HTTPNotFound(text="no")
+    async def unavailable(request):
+        raise web.HTTPServiceUnavailable(text="no")
+    async def too_many(request):
+        raise web.HTTPTooManyRequests(text="no")
+
+    app = web.Application()
+    app.router.add_get("/", index)
+    app.router.add_get("/ok", ok)
+    app.router.add_get("/404", not_found)
+    app.router.add_get("/503", unavailable)
+    app.router.add_get("/429", too_many)
+    return await aiohttp_server(app)
+
+
+async def test_status_codes_from_failed(mixed_site):
+    start = str(mixed_site.make_url("/"))
+    settings = CrawlerSettings(
+        urls=[start],
+        max_pages=10,
+        max_depth=1,
+        respect_robots=False,
+        retry_max_retries=0,                     # без retry — быстрее
+        storage=StorageConfig(type="json", path="/tmp/stats_test.jsonl"),
+        log_file=None,
+    )
+    crawler = AdvancedCrawler.from_settings(settings)
+    await crawler.crawl()
+    stats = crawler.get_stats()
+    await crawler.close()
+
+    assert stats["successful"] >= 2
+    assert stats["failed"] == 3
+    codes = stats["status_codes"]
+    assert codes.get(404) == 1
+    assert codes.get(503) == 1
+    assert codes.get(429) == 1
+    assert codes.get(0, 0) == 0, f"status_code=0 не должен появляться: {codes}"
 
 
 

@@ -60,6 +60,7 @@ async def main():
         stats = crawler.get_stats()
         print(f"Обработано: {stats['total_pages']} страниц")
         print(f"Успешно: {stats['successful']}")
+        print(f"Ошибок: {stats['failed']}")
         crawler.export_to_html_report("out/report.html")
         await crawler.close()
         print("Отчёт: out/report.html")

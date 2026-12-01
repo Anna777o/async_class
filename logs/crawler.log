@@ -79,3 +79,97 @@
 {"ts": "2026-11-30T23:06:38", "level": "INFO", "logger": "src.models", "msg": "Краулинг завершён: успешно=6, ошибок=0, лимит max_pages=10", "module": "models", "line": 640}
 {"ts": "2026-11-30T23:06:38", "level": "INFO", "logger": "src.models", "msg": "AdvancedCrawler: {'total_pages': 6, 'successful': 6, 'failed': 0, 'elapsed_sec': 0.01, 'pages_per_sec': 592.23, 'status_codes': {200: 6}, 'top_domains': [('127.0.0.1:8770', 6)]}", "module": "models", "line": 2041}
 {"ts": "2026-11-30T23:06:38", "level": "INFO", "logger": "src.models", "msg": "SQLiteStorage: сохранено 6, отклонено 0", "module": "models", "line": 1728}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:47:29 +0300] \"GET /sitemap.xml HTTP/1.1\" 200 479 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Sitemap http://127.0.0.1:8770/sitemap.xml: 5 URLs", "module": "models", "line": 1821}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Sitemap http://127.0.0.1:8770/sitemap.xml: +5 URLs", "module": "models", "line": 2008}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/sitemap.xml", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p1", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:47:29 +0300] \"GET /sitemap.xml HTTP/1.1\" 200 479 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/sitemap.xml (status=200, len=320)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p2", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:47:29 +0300] \"GET /p1 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:47:29 +0300] \"GET /p2 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p1 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p3", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p2 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p4", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:47:29 +0300] \"GET /p3 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:47:29 +0300] \"GET /p4 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p3 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p5", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p4 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:47:29 +0300] \"GET /p5 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p5 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "SQLiteStorage: инициализирована out/advanced.db", "module": "models", "line": 1654}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "Краулинг завершён: успешно=6, ошибок=0, лимит max_pages=10", "module": "models", "line": 632}
+{"ts": "2026-12-01T11:47:29", "level": "INFO", "logger": "src.models", "msg": "SQLiteStorage: сохранено 6, отклонено 0", "module": "models", "line": 1720}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:51:03 +0300] \"GET /sitemap.xml HTTP/1.1\" 200 479 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Sitemap http://127.0.0.1:8770/sitemap.xml: 5 URLs", "module": "models", "line": 1821}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Sitemap http://127.0.0.1:8770/sitemap.xml: +5 URLs", "module": "models", "line": 2008}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/sitemap.xml", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p1", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:51:03 +0300] \"GET /sitemap.xml HTTP/1.1\" 200 479 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/sitemap.xml (status=200, len=320)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p2", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:51:03 +0300] \"GET /p1 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:51:03 +0300] \"GET /p2 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p1 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p3", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p2 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p4", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:51:03 +0300] \"GET /p3 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:51:03 +0300] \"GET /p4 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p3 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p5", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p4 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:51:03 +0300] \"GET /p5 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p5 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "SQLiteStorage: инициализирована out/advanced.db", "module": "models", "line": 1654}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "Краулинг завершён: успешно=6, ошибок=0, лимит max_pages=10", "module": "models", "line": 632}
+{"ts": "2026-12-01T11:51:03", "level": "INFO", "logger": "src.models", "msg": "SQLiteStorage: сохранено 6, отклонено 0", "module": "models", "line": 1720}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:57:39 +0300] \"GET /sitemap.xml HTTP/1.1\" 200 479 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Sitemap http://127.0.0.1:8770/sitemap.xml: 5 URLs", "module": "models", "line": 1821}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Sitemap http://127.0.0.1:8770/sitemap.xml: +5 URLs", "module": "models", "line": 2013}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "crawl: 1 sitemap → 5 page URLs, старт с 5", "module": "models", "line": 2017}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p1", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p2", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:57:39 +0300] \"GET /p1 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p1 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p3", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:57:39 +0300] \"GET /p2 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:57:39 +0300] \"GET /p3 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p2 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p4", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p3 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p5", "module": "models", "line": 269}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:57:39 +0300] \"GET /p4 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:11:57:39 +0300] \"GET /p5 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p4 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p5 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "SQLiteStorage: инициализирована out/advanced.db", "module": "models", "line": 1654}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "Краулинг завершён: успешно=5, ошибок=0, лимит max_pages=10", "module": "models", "line": 632}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "AdvancedCrawler: {'total_pages': 5, 'successful': 5, 'failed': 0, 'elapsed_sec': 0.01, 'pages_per_sec': 597.26, 'status_codes': {200: 5}, 'top_domains': [('127.0.0.1:8770', 5)]}", "module": "models", "line": 2046}
+{"ts": "2026-12-01T11:57:39", "level": "INFO", "logger": "src.models", "msg": "SQLiteStorage: сохранено 5, отклонено 0", "module": "models", "line": 1720}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:12:00:01 +0300] \"GET /sitemap.xml HTTP/1.1\" 200 479 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Sitemap http://127.0.0.1:8770/sitemap.xml: 5 URLs", "module": "models", "line": 1821}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Sitemap http://127.0.0.1:8770/sitemap.xml: +5 URLs", "module": "models", "line": 2013}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "crawl: 1 sitemap → 5 page URLs, старт с 5", "module": "models", "line": 2017}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p1", "module": "models", "line": 269}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p2", "module": "models", "line": 269}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:12:00:01 +0300] \"GET /p1 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p1 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p3", "module": "models", "line": 269}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:12:00:01 +0300] \"GET /p2 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:12:00:01 +0300] \"GET /p3 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p2 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p4", "module": "models", "line": 269}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p3 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Начало загрузки: http://127.0.0.1:8770/p5", "module": "models", "line": 269}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:12:00:01 +0300] \"GET /p4 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "aiohttp.access", "msg": "127.0.0.1 [01/Dec/2026:12:00:01 +0300] \"GET /p5 HTTP/1.1\" 200 219 \"-\" \"AdvancedCrawler/1.0\"", "module": "web_log", "line": 229}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p4 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Успешно загружено: http://127.0.0.1:8770/p5 (status=200, len=67)", "module": "models", "line": 292}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "SQLiteStorage: инициализирована out/advanced.db", "module": "models", "line": 1654}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "Краулинг завершён: успешно=5, ошибок=0, лимит max_pages=10", "module": "models", "line": 632}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "AdvancedCrawler: {'total_pages': 5, 'successful': 5, 'failed': 0, 'elapsed_sec': 0.01, 'pages_per_sec': 550.2, 'status_codes': {200: 5}, 'top_domains': [('127.0.0.1:8770', 5)]}", "module": "models", "line": 2046}
+{"ts": "2026-12-01T12:00:01", "level": "INFO", "logger": "src.models", "msg": "SQLiteStorage: сохранено 5, отклонено 0", "module": "models", "line": 1720}

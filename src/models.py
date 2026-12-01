@@ -474,40 +474,29 @@ class AsyncCrawler:
                         await queue.add_url(link, priority=-depth, depth=depth + 1)
 
             await queue.mark_processed(url, result)
-        except CircuitOpenError as e:
-            result["error"] = "circuit_open"
-            result["error_type"] = "circuit_open"
-            await queue.mark_failed(url, result["error"])
-        except PermanentError as e:
-            result["error"] = f"permanent: {e}"
-            result["error_type"] = "permanent"
-            await queue.mark_failed(url, result["error"])
-        except TransientError as e:
-            result["error"] = f"transient: {e}"
-            result["error_type"] = "transient"
-            await queue.mark_failed(url, result["error"])
-        except NetworkError as e:
-            result["error"] = f"network: {e}"
-            result["error_type"] = "network"
-            await queue.mark_failed(url, result["error"])
         except AsyncClientResponseError as e:
-            result["error"] = f"HTTP {e.status}"
-            result["status_code"] = e.status   
+            result["error"] = f"HTTP {e.status}: {e}"
+            result["status_code"] = e.status
             await queue.mark_failed(url, result["error"])
+
         except AsyncTimeoutError:
             result["error"] = "timeout"
             result["status_code"] = 0
             await queue.mark_failed(url, result["error"])
-        except AsyncClientError as e:
-            msg = str(e)
-            if "blocked by robots.txt" in msg:
-                result["error"] = "blocked_by_robots"
-            else:
-                result["error"] = f"network: {e}"
+
+        except NetworkError as e:
+            result["error"] = f"network: {e}"
+            result["status_code"] = 0
             await queue.mark_failed(url, result["error"])
-        except Exception as e:  # noqa: BLE001 — не роняем воркер
-            logger.exception("Неожиданная ошибка при обработке %s", url)
+        except CircuitOpenError as e:                 
+            result["error"] = f"circuit_open: {e}"
+            result["status_code"] = 0
+            await queue.mark_failed(url, result["error"])
+
+        except Exception as e:  # noqa: BLE001
+            logger.exception("_process_one: %s", url)
             result["error"] = f"unexpected: {e}"
+            result["status_code"] = 0
             await queue.mark_failed(url, result["error"])
         return result
     
@@ -527,6 +516,7 @@ class AsyncCrawler:
         queue = CrawlerQueue()
         self.queue = queue
         self.failed_urls: dict[str, str] = {}
+        failed_results: dict[str, dict] = {}
 
         start_host = urlparse(start_urls[0]).netloc if start_urls else None
         flt = URLFilter(
@@ -570,6 +560,7 @@ class AsyncCrawler:
                     results[url] = result
                 else:
                     failed[url] = result.get("error", "unknown")
+                    failed_results[url] = result 
 
         async def worker() -> None:
             while not stop.is_set():
@@ -637,6 +628,7 @@ class AsyncCrawler:
 
     
         self.failed_urls = failed
+        self.failed_results = failed_results
         logger.info(
         "Краулинг завершён: успешно=%d, ошибок=%d, лимит max_pages=%d",
             len(results), len(failed), max_pages,
@@ -2002,18 +1994,30 @@ class AdvancedCrawler:
         raise ValueError(f"Unknown storage type: {sc.type}")
 
     async def crawl(self) -> None:
-
         await self.crawler.__aenter__()
         try:
-        # sitemap
+        
             self._sitemap = SitemapParser(self.crawler._session)
-            start_urls = list(self.settings.urls)
+            raw_urls = list(self.settings.urls)
 
-            for u in list(start_urls):
-                if u.endswith((".xml", ".xml.gz")) or "sitemap" in u.lower():
-                    discovered = await self._sitemap.fetch_sitemap(u)
-                    start_urls.extend(discovered)
-                    logger.info("Sitemap %s: +%d URLs", u, len(discovered))
+            sitemap_urls = [
+            u for u in raw_urls
+            if u.endswith((".xml", ".xml.gz")) or "sitemap" in u.lower()
+            ]
+            page_urls = [u for u in raw_urls if u not in sitemap_urls]
+
+            discovered: list[str] = []
+            for s in sitemap_urls:
+                found = await self._sitemap.fetch_sitemap(s)
+                discovered.extend(found)
+                logger.info("Sitemap %s: +%d URLs", s, len(found))
+
+        # sitemap.xml — не страница; обходим только реальные страницы
+            start_urls = page_urls + discovered
+            logger.info(
+            "crawl: %d sitemap → %d page URLs, старт с %d",
+            len(sitemap_urls), len(discovered), len(start_urls),
+            )
 
             results = await self.crawler.crawl(
             start_urls=start_urls,
@@ -2022,23 +2026,25 @@ class AdvancedCrawler:
             exclude_patterns=self.settings.exclude_patterns or None,
             )
             failed = getattr(self.crawler, "failed_urls", {})
+            failed_results = getattr(self.crawler, "failed_results", {})
 
-        # успех + failed в статистику
             for url, r in results.items():
                 await self.stats.record_page(
-                url, r.get("status_code", 0), success=True,
+                    url, r.get("status_code", 0), success=True,
                 )
             for url, error in failed.items():
-                code = 0
-                if isinstance(error, str) and error.startswith("HTTP "):
+                r = failed_results.get(url, {})
+                code = r.get("status_code", 0)
+                if not code and isinstance(error, str) and error.startswith("HTTP "):
                     try:
-                        code = int(error.split()[1])
+                        code = int(error.split()[1].rstrip(":"))
                     except (IndexError, ValueError):
                         code = 0
                 await self.stats.record_page(url, code, success=False)
 
             self.stats.finish()
             logger.info("AdvancedCrawler: %s", self.stats.get_stats())
+
         finally:
             pass
 
